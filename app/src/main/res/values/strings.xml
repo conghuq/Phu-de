@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Phụ Đề AI</string>
+    <string name="nav_live">Trực Tiếp</string>
+    <string name="nav_history">Lịch Sử</string>
+    <string name="nav_settings">Cài Đặt</string>
+    <string name="notification_channel_name">Phụ đề trực tiếp</string>
+    <string name="notification_channel_desc">Thông báo trạng thái thu âm thanh hệ thống và hiển thị phụ đề</string>
+    <string name="notification_title_active">Đang tạo phụ đề trực tiếp</string>
+    <string name="notification_title_paused">Phụ đề đang tạm dừng</string>
+    <string name="action_pause">Tạm dừng</string>
+    <string name="action_resume">Tiếp tục</string>
+    <string name="action_stop">Dừng</string>
+</resources>

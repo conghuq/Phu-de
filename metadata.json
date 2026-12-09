@@ -1,0 +1,6 @@
+{
+  "name": "Phụ Đề AI",
+  "description": "Tạo phụ đề trực tiếp từ âm thanh hệ thống trên Android 12+ với độ chính xác cao và dịch sang Tiếng Việt bằng Cloud AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
