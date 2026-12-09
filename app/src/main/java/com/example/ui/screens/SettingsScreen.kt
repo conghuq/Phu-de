@@ -159,7 +159,7 @@ fun SettingsScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(190.dp)
+                                .height(220.dp)
                                 .clip(RoundedCornerShape(14.dp)),
                             contentAlignment = Alignment.BottomCenter
                         ) {

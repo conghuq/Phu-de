@@ -11,7 +11,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -43,7 +45,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -55,12 +60,12 @@ import java.util.Locale
 private const val TAG = "CaptionCaptureService"
 private const val NOTIFICATION_CHANNEL_ID = "caption_capture_channel"
 private const val NOTIFICATION_ID = 4201
-private const val SAMPLE_RATE_HZ = 16000
-private const val READ_BUFFER_BYTES = 3200 // 100ms at 16kHz 16-bit mono
-private const val VAD_RMS_THRESHOLD = 0.032f
-private const val VAD_HANGOVER_MS = 420L
-private const val VAD_MIN_SPEECH_MS = 750L
-private const val VAD_MAX_SEGMENT_MS = 4000L
+private const val TARGET_SAMPLE_RATE_HZ = 16000
+private const val VAD_RMS_THRESHOLD = 0.006f
+private const val VAD_HANGOVER_MS = 380L
+private const val VAD_MIN_SPEECH_MS = 400L
+private const val VAD_MAX_SEGMENT_MS = 3000L
+private const val SILENT_WATCHDOG_MS = 2500L
 
 class CaptionCaptureService : Service() {
 
@@ -73,7 +78,7 @@ class CaptionCaptureService : Service() {
     private var voskEngine: VoskEngine? = null
     private var captureJob: Job? = null
     private var inferenceJob: Job? = null
-    private var settingsJob: Job? = null
+    private var overlaySyncJob: Job? = null
 
     private var overlayManager: BottomSubtitleOverlayManager? = null
 
@@ -84,11 +89,17 @@ class CaptionCaptureService : Service() {
     private var activeSessionId: Long? = null
 
     private val recentContext = ArrayDeque<String>(4)
-    private val speechSegmentChannel = Channel<PendingInference>(capacity = 3)
+    private val speechSegmentChannel = Channel<PendingInference>(capacity = 4)
+
+    private data class AudioRecordSession(
+        val record: AudioRecord,
+        val sampleRateHz: Int,
+        val channels: Int
+    )
 
     private sealed interface PendingInference {
         data class AudioWav(val wavBytes: ByteArray) : PendingInference
-        data class RawText(val text: String, val langHint: String) : PendingInference
+        data class RawText(val text: String, val langHint: String, val lineId: Long) : PendingInference
     }
 
     override fun onCreate() {
@@ -110,7 +121,7 @@ class CaptionCaptureService : Service() {
                 }
             }
         )
-        observeSettings()
+        observeOverlayVisibility()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -142,14 +153,27 @@ class CaptionCaptureService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun observeSettings() {
-        settingsJob?.cancel()
-        settingsJob = serviceScope.launch {
-            CaptionRuntimeBus.settingsRepository.settingsFlow.collectLatest { settings ->
+    private fun observeOverlayVisibility() {
+        overlaySyncJob?.cancel()
+        overlaySyncJob = serviceScope.launch {
+            combine(
+                CaptionRuntimeBus.settingsRepository.settingsFlow,
+                CaptionRuntimeBus.isAppInForeground,
+                CaptionRuntimeBus.captureStatus
+            ) { settings, inForeground, status ->
                 CaptionRuntimeBus.updateSettingsSnapshot(settings)
+                val running = status is CaptureStatus.Listening ||
+                    status is CaptureStatus.Paused ||
+                    status is CaptureStatus.Starting
+                Triple(settings, inForeground, running)
+            }.collectLatest { (settings, inForeground, running) ->
                 withContext(Dispatchers.Main) {
                     val manager = overlayManager ?: return@withContext
-                    if (CaptionRuntimeBus.isRunning() && settings.showOverlay && manager.canDrawOverlays()) {
+                    val shouldShowOverlay = running &&
+                        settings.showOverlay &&
+                        !inForeground &&
+                        manager.canDrawOverlays()
+                    if (shouldShowOverlay) {
                         manager.show(settings.bottomMarginDp)
                     } else {
                         manager.hide()
@@ -180,47 +204,69 @@ class CaptionCaptureService : Service() {
     ) {
         stopCaptureResourcesOnly()
         isPaused = false
+        CaptionRuntimeBus.updateAiNotice(null)
+        CaptionRuntimeBus.updateAudioDiagnosticWarning(null)
         CaptionRuntimeBus.updateStatus(CaptureStatus.Starting)
 
-        val settings = CaptionRuntimeBus.latestSettings.value
-        val engineMode = settings.engineMode
+        // Read freshest settings directly from DataStore so cold start never uses stale defaults
+        val settings = CaptionRuntimeBus.settingsRepository.settingsFlow.first()
+        CaptionRuntimeBus.updateSettingsSnapshot(settings)
+        val requestedEngine = settings.engineMode
+        var effectiveEngine = requestedEngine
 
         try {
-            // Prepare Vosk if Offline or Hybrid mode is selected
-            if (engineMode == CaptionEngineMode.OFFLINE_VOSK || engineMode == CaptionEngineMode.HYBRID_VOSK_GEMINI) {
+            if (requestedEngine == CaptionEngineMode.OFFLINE_VOSK ||
+                requestedEngine == CaptionEngineMode.HYBRID_VOSK_GEMINI
+            ) {
                 val modelEnum = VoskLanguageModel.fromId(settings.voskModelId)
                 val modelDir = CaptionRuntimeBus.voskModelManager.resolveModelDir(modelEnum)
-                    ?: throw IllegalStateException(
-                        "Chưa tải mô hình ${modelEnum.displayName}. Vui lòng tải trong Cài đặt hoặc chọn Cloud AI (Gemini)."
+                if (modelDir != null) {
+                    val loadedEngine = withContext(Dispatchers.IO) {
+                        runCatching { VoskEngine(modelDir.absolutePath) }
+                    }
+                    if (loadedEngine.isSuccess) {
+                        voskEngine = loadedEngine.getOrNull()
+                    } else if (requestedEngine == CaptionEngineMode.HYBRID_VOSK_GEMINI) {
+                        Log.w(TAG, "Vosk init failed in hybrid mode; falling back to Cloud AI", loadedEngine.exceptionOrNull())
+                        effectiveEngine = CaptionEngineMode.CLOUD_GEMINI
+                        CaptionRuntimeBus.updateAiNotice(
+                            "Không thể nạp mô hình Offline (${modelEnum.displayName}) — đang chạy bằng Cloud AI."
+                        )
+                    } else {
+                        throw loadedEngine.exceptionOrNull()
+                            ?: IllegalStateException("Không thể khởi tạo mô hình ${modelEnum.displayName}.")
+                    }
+                } else if (requestedEngine == CaptionEngineMode.HYBRID_VOSK_GEMINI) {
+                    effectiveEngine = CaptionEngineMode.CLOUD_GEMINI
+                    CaptionRuntimeBus.updateAiNotice(
+                        "Chưa tải gói Offline (${modelEnum.displayName}) — đang chạy ngay bằng Cloud AI. Tải thêm gói Offline để bật nhận diện kép."
                     )
-                voskEngine = withContext(Dispatchers.IO) {
-                    VoskEngine(modelDir.absolutePath)
+                } else {
+                    CaptionRuntimeBus.updateStatus(
+                        CaptureStatus.Error(
+                            "Chưa tải mô hình ${modelEnum.displayName}. Vui lòng tải mô hình bên dưới hoặc chọn Kết hợp / Cloud AI."
+                        )
+                    )
+                    stopSelfCleanlyOnError()
+                    return
                 }
             }
 
-            // Initialize AudioRecord
-            val record = buildAudioRecord(audioSource, resultCode, resultData)
-            audioRecord = record
+            val recordSession = buildAudioRecordSession(audioSource, resultCode, resultData)
+            audioRecord = recordSession.record
 
             val timeLabel = SimpleDateFormat("HH:mm • dd/MM", Locale.getDefault()).format(Date())
             activeSessionId = CaptionRuntimeBus.historyRepository.createSession(
                 title = "Phiên phụ đề $timeLabel",
-                engineMode = engineMode,
+                engineMode = effectiveEngine,
                 sourceMode = audioSource
             )
 
-            withContext(Dispatchers.Main) {
-                val latest = CaptionRuntimeBus.latestSettings.value
-                if (latest.showOverlay && overlayManager?.canDrawOverlays() == true) {
-                    overlayManager?.show(latest.bottomMarginDp)
-                }
-            }
+            recordSession.record.startRecording()
+            CaptionRuntimeBus.updateStatus(CaptureStatus.Listening(effectiveEngine, audioSource))
 
-            record.startRecording()
-            CaptionRuntimeBus.updateStatus(CaptureStatus.Listening(engineMode, audioSource))
-
-            startInferenceWorker(engineMode)
-            startAudioReadLoop(record, engineMode, settings)
+            startInferenceWorker(effectiveEngine)
+            startAudioReadLoop(recordSession, audioSource, effectiveEngine, settings)
         } catch (e: CancellationException) {
             throw e
         } catch (e: SecurityException) {
@@ -239,24 +285,12 @@ class CaptionCaptureService : Service() {
     }
 
     @SuppressLint("MissingPermission")
-    private fun buildAudioRecord(
+    private fun buildAudioRecordSession(
         audioSource: AudioSourceMode,
         resultCode: Int,
         resultData: Intent?
-    ): AudioRecord {
-        val audioFormat = AudioFormat.Builder()
-            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-            .setSampleRate(SAMPLE_RATE_HZ)
-            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-            .build()
-
-        val minBuf = AudioRecord.getMinBufferSize(
-            SAMPLE_RATE_HZ,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(READ_BUFFER_BYTES * 2)
-
-        return if (audioSource == AudioSourceMode.SYSTEM_AUDIO) {
+    ): AudioRecordSession {
+        if (audioSource == AudioSourceMode.SYSTEM_AUDIO) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                 throw UnsupportedOperationException("Thu âm thanh hệ thống yêu cầu Android 10 trở lên.")
             }
@@ -283,59 +317,167 @@ class CaptionCaptureService : Service() {
                 .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
                 .build()
 
-            AudioRecord.Builder()
-                .setAudioPlaybackCaptureConfig(playbackConfig)
-                .setAudioFormat(audioFormat)
-                .setBufferSizeInBytes(minBuf * 2)
-                .build()
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val nativeRate = audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()
+            val candidateRates = listOfNotNull(nativeRate, 48000, 44100).distinct()
+            val candidateConfigs = buildList {
+                candidateRates.forEach { rate -> add(rate to AudioFormat.CHANNEL_IN_STEREO) }
+                candidateRates.forEach { rate -> add(rate to AudioFormat.CHANNEL_IN_MONO) }
+                add(TARGET_SAMPLE_RATE_HZ to AudioFormat.CHANNEL_IN_MONO)
+            }
+
+            for ((rate, channelMask) in candidateConfigs) {
+                val minBuf = AudioRecord.getMinBufferSize(
+                    rate,
+                    channelMask,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                if (minBuf <= 0) continue
+
+                val format = AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(rate)
+                    .setChannelMask(channelMask)
+                    .build()
+
+                val record = runCatching {
+                    AudioRecord.Builder()
+                        .setAudioPlaybackCaptureConfig(playbackConfig)
+                        .setAudioFormat(format)
+                        .setBufferSizeInBytes(minBuf * 2)
+                        .build()
+                }.getOrNull()
+
+                if (record != null && record.state == AudioRecord.STATE_INITIALIZED) {
+                    val channels = if (channelMask == AudioFormat.CHANNEL_IN_STEREO) 2 else 1
+                    Log.i(TAG, "Initialized System AudioRecord at ${rate}Hz, channels=$channels")
+                    return AudioRecordSession(record, rate, channels)
+                } else {
+                    record?.release()
+                }
+            }
+            throw IllegalStateException("Không thể khởi tạo AudioPlaybackCapture trên thiết bị này.")
         } else {
-            AudioRecord.Builder()
+            val minBuf = AudioRecord.getMinBufferSize(
+                TARGET_SAMPLE_RATE_HZ,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(3200 * 2)
+
+            val format = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(TARGET_SAMPLE_RATE_HZ)
+                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                .build()
+
+            val record = AudioRecord.Builder()
                 .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-                .setAudioFormat(audioFormat)
+                .setAudioFormat(format)
                 .setBufferSizeInBytes(minBuf * 2)
                 .build()
-        }.also { record ->
+
             if (record.state != AudioRecord.STATE_INITIALIZED) {
                 record.release()
-                throw IllegalStateException("AudioRecord không thể khởi tạo trên thiết bị này.")
+                throw IllegalStateException("AudioRecord Micro không thể khởi tạo trên thiết bị này.")
             }
+            return AudioRecordSession(record, TARGET_SAMPLE_RATE_HZ, 1)
         }
     }
 
     private fun startAudioReadLoop(
-        record: AudioRecord,
+        session: AudioRecordSession,
+        audioSource: AudioSourceMode,
         engineMode: CaptionEngineMode,
         initialSettings: CaptionAppearanceSettings
     ) {
         captureJob?.cancel()
         captureJob = serviceScope.launch(Dispatchers.IO) {
-            val buffer = ByteArray(READ_BUFFER_BYTES)
+            val chunkBytes = ((session.sampleRateHz / 10) * session.channels * 2).coerceAtLeast(3200)
+            val rawBuffer = ByteArray(chunkBytes)
             val vadBuffer = ByteArrayOutputStream()
             val preRoll = ByteArrayOutputStream()
             var isSpeaking = false
             var speechStartMs = 0L
             var lastVoiceMs = 0L
+            var lastAudibleSignalAtMs = System.currentTimeMillis()
+            var diagnosticShown = false
 
             val selectedVoskModel = VoskLanguageModel.fromId(initialSettings.voskModelId)
 
             while (isActive) {
-                val read = record.read(buffer, 0, buffer.size)
-                if (read <= 0) continue
+                val read = session.record.read(
+                    rawBuffer,
+                    0,
+                    rawBuffer.size,
+                    AudioRecord.READ_NON_BLOCKING
+                )
+
+                if (read < 0) {
+                    Log.e(TAG, "AudioRecord.read error code=$read")
+                    CaptionRuntimeBus.updateStatus(
+                        CaptureStatus.Error("Luồng thu âm bị gián đoạn (mã $read). Vui lòng bấm Bắt đầu lại.")
+                    )
+                    stopSelfCleanlyOnError()
+                    return@launch
+                }
+
+                val now = System.currentTimeMillis()
 
                 if (isPaused) {
                     CaptionRuntimeBus.updateAudioLevel(0f)
                     vadBuffer.reset()
                     isSpeaking = false
+                    lastAudibleSignalAtMs = now
+                    diagnosticShown = false
+                    delay(40)
                     continue
                 }
 
-                val rms = WavEncoder.calculateNormalizedRms(buffer, read)
+                if (read == 0) {
+                    if (audioSource == AudioSourceMode.SYSTEM_AUDIO &&
+                        !diagnosticShown &&
+                        now - lastAudibleSignalAtMs >= SILENT_WATCHDOG_MS
+                    ) {
+                        diagnosticShown = true
+                        CaptionRuntimeBus.updateAudioDiagnosticWarning(diagnoseSilentSystemAudio())
+                    }
+                    delay(25)
+                    continue
+                }
+
+                val mono16k = WavEncoder.downmixAndResampleTo16kMono(
+                    inputPcm16 = rawBuffer,
+                    inputLength = read,
+                    inputSampleRate = session.sampleRateHz,
+                    inputChannels = session.channels
+                )
+                if (mono16k.isEmpty()) continue
+
+                val rawPeak = WavEncoder.calculatePeakAmplitude(mono16k, mono16k.size)
+                val processed16k = WavEncoder.applyAdaptiveGainIfQuiet(mono16k, mono16k.size)
+                val rms = WavEncoder.calculateNormalizedRms(processed16k, processed16k.size)
                 CaptionRuntimeBus.updateAudioLevel(rms)
+
+                if (audioSource == AudioSourceMode.SYSTEM_AUDIO) {
+                    if (rawPeak <= 12 || rms < 0.004f) {
+                        if (!diagnosticShown && now - lastAudibleSignalAtMs >= SILENT_WATCHDOG_MS) {
+                            diagnosticShown = true
+                            CaptionRuntimeBus.updateAudioDiagnosticWarning(diagnoseSilentSystemAudio())
+                        }
+                    } else {
+                        lastAudibleSignalAtMs = now
+                        if (diagnosticShown) {
+                            diagnosticShown = false
+                            CaptionRuntimeBus.updateAudioDiagnosticWarning(null)
+                            CaptionRuntimeBus.updateMediaVolumeZero(false)
+                        }
+                    }
+                }
 
                 when (engineMode) {
                     CaptionEngineMode.OFFLINE_VOSK,
                     CaptionEngineMode.HYBRID_VOSK_GEMINI -> {
-                        val event = voskEngine?.processAudio(buffer, read)
+                        val event = voskEngine?.processAudio(processed16k, processed16k.size)
                         if (event != null) {
                             if (event.isFinal) {
                                 if (engineMode == CaptionEngineMode.OFFLINE_VOSK) {
@@ -346,17 +488,19 @@ class CaptionCaptureService : Service() {
                                         engineTag = "VOSK"
                                     )
                                 } else {
-                                    // Show instant raw Vosk line, then refine & translate with Gemini
-                                    CaptionRuntimeBus.postPartialCaption(
+                                    val lineId = System.currentTimeMillis()
+                                    emitFinalLine(
+                                        lineId = lineId,
                                         detectedLanguage = selectedVoskModel.languageCode,
                                         originalText = event.text,
                                         vietnameseText = event.text,
-                                        engineTag = "VOSK → AI"
+                                        engineTag = "VOSK"
                                     )
                                     enqueueInference(
                                         PendingInference.RawText(
                                             text = event.text,
-                                            langHint = selectedVoskModel.languageCode
+                                            langHint = selectedVoskModel.languageCode,
+                                            lineId = lineId
                                         )
                                     )
                                 }
@@ -372,7 +516,6 @@ class CaptionCaptureService : Service() {
                     }
 
                     CaptionEngineMode.CLOUD_GEMINI -> {
-                        val now = System.currentTimeMillis()
                         if (rms >= VAD_RMS_THRESHOLD) {
                             if (!isSpeaking) {
                                 isSpeaking = true
@@ -382,25 +525,26 @@ class CaptionCaptureService : Service() {
                                 if (pre.isNotEmpty()) vadBuffer.write(pre)
                             }
                             lastVoiceMs = now
-                            vadBuffer.write(buffer, 0, read)
+                            vadBuffer.write(processed16k)
                         } else if (isSpeaking) {
-                            vadBuffer.write(buffer, 0, read)
+                            vadBuffer.write(processed16k)
                             val silenceDuration = now - lastVoiceMs
                             val speechDuration = now - speechStartMs
                             if (silenceDuration >= VAD_HANGOVER_MS || speechDuration >= VAD_MAX_SEGMENT_MS) {
                                 isSpeaking = false
-                                if (speechDuration >= VAD_MIN_SPEECH_MS && vadBuffer.size() > 8000) {
+                                if (speechDuration >= VAD_MIN_SPEECH_MS && vadBuffer.size() > 6400) {
                                     val wav = WavEncoder.wrapPcm16MonoAsWav(vadBuffer.toByteArray())
                                     enqueueInference(PendingInference.AudioWav(wav))
                                 }
                                 vadBuffer.reset()
                             }
                         } else {
-                            // Keep ~200ms pre-roll for crisp word starts
-                            if (preRoll.size() > READ_BUFFER_BYTES * 2) {
+                            if (preRoll.size() > 9600) {
+                                val tail = preRoll.toByteArray()
                                 preRoll.reset()
+                                preRoll.write(tail, tail.size - 6400, 6400)
                             }
-                            preRoll.write(buffer, 0, read)
+                            preRoll.write(processed16k)
                         }
 
                         if (isSpeaking && (now - speechStartMs) >= VAD_MAX_SEGMENT_MS) {
@@ -416,6 +560,28 @@ class CaptionCaptureService : Service() {
         }
     }
 
+    private fun diagnoseSilentSystemAudio(): String {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val mediaVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        CaptionRuntimeBus.updateMediaVolumeZero(mediaVolume == 0)
+
+        val hasBluetoothOutput = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { dev ->
+            dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                dev.type == AudioDeviceInfo.TYPE_HEARING_AID
+        }
+
+        return when {
+            mediaVolume == 0 ->
+                "Âm lượng Media đang bằng 0% nên hệ điều hành Android chặn luồng âm thanh nội bộ. Hãy bấm 'Bật mức 1' (rất nhỏ) hoặc chuyển sang Micro."
+            hasBluetoothOutput ->
+                "Đang kết nối tai nghe/loa Bluetooth và luồng thu nội bộ đang bằng 0 (Bluetooth offload). Hãy thử phát qua loa máy hoặc chuyển sang Micro."
+            else ->
+                "Chưa nhận được âm thanh từ hệ thống (tín hiệu 0%). Có thể video đang tắt tiếng hoặc trình duyệt/ứng dụng chặn ghi âm nội bộ — hãy bật tiếng video hoặc chuyển sang Micro."
+        }
+    }
+
     private fun enqueueInference(item: PendingInference) {
         if (speechSegmentChannel.trySend(item).isFailure) {
             speechSegmentChannel.tryReceive()
@@ -428,6 +594,7 @@ class CaptionCaptureService : Service() {
         inferenceJob = serviceScope.launch(Dispatchers.IO) {
             for (item in speechSegmentChannel) {
                 if (!isActive || isPaused) continue
+                CaptionRuntimeBus.updateAiProcessing(true)
                 try {
                     val contextList = synchronized(recentContext) { recentContext.toList() }
                     val result = when (item) {
@@ -442,6 +609,7 @@ class CaptionCaptureService : Service() {
                             )
                         }
                     }
+                    CaptionRuntimeBus.updateAiNotice(null)
                     if (result.isSpeech) {
                         val tag = if (engineMode == CaptionEngineMode.HYBRID_VOSK_GEMINI) "HYBRID" else "GEMINI"
                         emitFinalLine(
@@ -456,7 +624,16 @@ class CaptionCaptureService : Service() {
                 } catch (e: Exception) {
                     Log.e(TAG, "Cloud AI caption inference failed", e)
                     val msg = e.localizedMessage ?: "Lỗi kết nối Cloud AI."
-                    CaptionRuntimeBus.updateStatus(CaptureStatus.Error(msg))
+                    if (engineMode == CaptionEngineMode.HYBRID_VOSK_GEMINI) {
+                        CaptionRuntimeBus.updateAiNotice(
+                            "Cloud AI tạm gián đoạn ($msg) — đang giữ phụ đề Offline Vosk."
+                        )
+                    } else {
+                        CaptionRuntimeBus.updateAiNotice("Lỗi Cloud AI: $msg")
+                        CaptionRuntimeBus.updateStatus(CaptureStatus.Error(msg))
+                    }
+                } finally {
+                    CaptionRuntimeBus.updateAiProcessing(false)
                 }
             }
         }
@@ -466,7 +643,8 @@ class CaptionCaptureService : Service() {
         detectedLanguage: String,
         originalText: String,
         vietnameseText: String,
-        engineTag: String
+        engineTag: String,
+        lineId: Long = System.currentTimeMillis()
     ) {
         synchronized(recentContext) {
             if (recentContext.size >= 3) recentContext.removeFirst()
@@ -474,7 +652,7 @@ class CaptionCaptureService : Service() {
         }
 
         val line = LiveCaptionLine(
-            id = System.currentTimeMillis(),
+            id = lineId,
             timestampMs = System.currentTimeMillis(),
             detectedLanguage = detectedLanguage,
             originalText = originalText,
@@ -498,13 +676,21 @@ class CaptionCaptureService : Service() {
 
     private fun togglePause() {
         val current = CaptionRuntimeBus.captureStatus.value
-        val engine = CaptionRuntimeBus.currentEngineOrDefault()
-        val source = CaptionRuntimeBus.currentSourceOrDefault()
+        val engine = when (current) {
+            is CaptureStatus.Listening -> current.engineMode
+            is CaptureStatus.Paused -> current.engineMode
+            else -> CaptionRuntimeBus.currentEngineOrDefault()
+        }
+        val source = when (current) {
+            is CaptureStatus.Listening -> current.audioSource
+            is CaptureStatus.Paused -> current.audioSource
+            else -> CaptionRuntimeBus.currentSourceOrDefault()
+        }
         isPaused = !isPaused
         if (isPaused) {
             CaptionRuntimeBus.updateStatus(CaptureStatus.Paused(engine, source))
         } else if (current is CaptureStatus.Paused) {
-            CaptionRuntimeBus.updateStatus(CaptureStatus.Listening(current.engineMode, current.audioSource))
+            CaptionRuntimeBus.updateStatus(CaptureStatus.Listening(engine, source))
         }
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(NOTIFICATION_ID, buildNotification(isPaused))
@@ -619,7 +805,7 @@ class CaptionCaptureService : Service() {
     override fun onDestroy() {
         stopCaptureResourcesOnly()
         overlayManager?.hide()
-        settingsJob?.cancel()
+        overlaySyncJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
     }

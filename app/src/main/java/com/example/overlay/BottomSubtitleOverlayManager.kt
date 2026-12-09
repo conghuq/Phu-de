@@ -69,6 +69,7 @@ import com.example.data.LiveCaptionLine
 import com.example.service.CaptionRuntimeBus
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BeVietnamProFamily
+import com.example.ui.theme.CoralError
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.IceCyan
 import com.example.ui.theme.IvoryText
@@ -117,6 +118,15 @@ class BottomSubtitleOverlayManager(
                     val caption by CaptionRuntimeBus.activeCaption.collectAsStateWithLifecycle()
                     val status by CaptionRuntimeBus.captureStatus.collectAsStateWithLifecycle()
                     val audioLevel by CaptionRuntimeBus.audioLevel.collectAsStateWithLifecycle()
+                    val diagnosticWarning by CaptionRuntimeBus.audioDiagnosticWarning.collectAsStateWithLifecycle()
+                    val aiNotice by CaptionRuntimeBus.aiNotice.collectAsStateWithLifecycle()
+                    val isAiProcessing by CaptionRuntimeBus.isAiProcessing.collectAsStateWithLifecycle()
+
+                    val activeBadge = when (val st = status) {
+                        is CaptureStatus.Listening -> st.engineMode.badge
+                        is CaptureStatus.Paused -> st.engineMode.badge
+                        else -> settings.engineMode.badge
+                    }
 
                     Box(
                         modifier = Modifier
@@ -129,6 +139,10 @@ class BottomSubtitleOverlayManager(
                             caption = caption,
                             isPaused = status is CaptureStatus.Paused,
                             audioLevel = audioLevel,
+                            diagnosticWarning = diagnosticWarning,
+                            aiNotice = aiNotice,
+                            isAiProcessing = isAiProcessing,
+                            activeEngineBadge = activeBadge,
                             onTogglePause = onTogglePause,
                             onClearCaptions = onClearCaptions,
                             onOpenApp = {
@@ -221,6 +235,10 @@ fun CinemaSubtitleOverlayBox(
     isPaused: Boolean,
     audioLevel: Float,
     modifier: Modifier = Modifier,
+    diagnosticWarning: String? = null,
+    aiNotice: String? = null,
+    isAiProcessing: Boolean = false,
+    activeEngineBadge: String? = null,
     isPreview: Boolean = false,
     onTogglePause: () -> Unit = {},
     onClearCaptions: () -> Unit = {},
@@ -233,6 +251,9 @@ fun CinemaSubtitleOverlayBox(
     val primaryText = when {
         isPaused -> "Phụ đề đang tạm dừng — chạm để điều khiển"
         caption != null && caption.vietnameseText.isNotBlank() -> caption.vietnameseText
+        !diagnosticWarning.isNullOrBlank() -> diagnosticWarning
+        isAiProcessing -> "Đã thu giọng nói — đang dịch sang Tiếng Việt..."
+        !aiNotice.isNullOrBlank() -> aiNotice
         else -> "Đang lắng nghe âm thanh hệ thống..."
     }
     val secondaryText = if (
@@ -246,6 +267,9 @@ fun CinemaSubtitleOverlayBox(
     } else {
         null
     }
+
+    val isShowingDiagnosticOnly = caption == null && !isPaused && !diagnosticWarning.isNullOrBlank()
+    val signalPercent = (audioLevel * 100).roundToInt()
 
     Surface(
         modifier = modifier
@@ -263,7 +287,11 @@ fun CinemaSubtitleOverlayBox(
         color = ObsidianBlack.copy(alpha = settings.backgroundOpacity),
         border = BorderStroke(
             width = 1.dp,
-            color = if (isPaused) AmberGold.copy(alpha = 0.65f) else SlateBorder.copy(alpha = 0.8f)
+            color = when {
+                isShowingDiagnosticOnly -> CoralError.copy(alpha = 0.7f)
+                isPaused -> AmberGold.copy(alpha = 0.65f)
+                else -> SlateBorder.copy(alpha = 0.8f)
+            }
         ),
         shadowElevation = 10.dp
     ) {
@@ -286,8 +314,9 @@ fun CinemaSubtitleOverlayBox(
                             .clip(CircleShape)
                             .background(
                                 when {
+                                    isShowingDiagnosticOnly -> CoralError
                                     isPaused -> AmberGold
-                                    audioLevel > 0.08f -> EmeraldLive
+                                    audioLevel > 0.04f -> EmeraldLive
                                     else -> IceCyan.copy(alpha = 0.7f)
                                 }
                             )
@@ -296,14 +325,13 @@ fun CinemaSubtitleOverlayBox(
                         text = buildString {
                             append(caption?.detectedLanguage?.ifBlank { "AUTO" } ?: "AUTO")
                             append(" • ")
-                            append(caption?.engineTag ?: settings.engineMode.badge)
+                            append(caption?.engineTag ?: activeEngineBadge ?: settings.engineMode.badge)
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = IceCyan
                     )
                 }
 
-                // Compact drag handle indicator
                 Box(
                     modifier = Modifier
                         .width(32.dp)
@@ -313,9 +341,21 @@ fun CinemaSubtitleOverlayBox(
                 )
 
                 Text(
-                    text = if (isPaused) "TẠM DỪNG" else if (caption?.isPartial == true) "ĐANG GHI" else "TRỰC TIẾP",
+                    text = when {
+                        isPaused -> "TẠM DỪNG"
+                        isShowingDiagnosticOnly -> "CẢNH BÁO • 0%"
+                        isAiProcessing -> "ĐANG DỊCH..."
+                        caption?.isPartial == true -> "ĐANG GHI"
+                        caption == null -> "TRỰC TIẾP • $signalPercent%"
+                        else -> "TRỰC TIẾP"
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (isPaused) AmberGold else SlateMuted
+                    color = when {
+                        isShowingDiagnosticOnly -> CoralError
+                        isPaused -> AmberGold
+                        isAiProcessing -> IceCyan
+                        else -> SlateMuted
+                    }
                 )
             }
 
@@ -340,9 +380,13 @@ fun CinemaSubtitleOverlayBox(
                 text = primaryText,
                 fontFamily = BeVietnamProFamily,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = settings.fontSizeSp.sp,
-                lineHeight = (settings.fontSizeSp * 1.32f).sp,
-                color = if (caption == null && !isPaused) SlateMuted else IvoryText,
+                fontSize = if (isShowingDiagnosticOnly) 13.sp else settings.fontSizeSp.sp,
+                lineHeight = if (isShowingDiagnosticOnly) 18.sp else (settings.fontSizeSp * 1.32f).sp,
+                color = when {
+                    isShowingDiagnosticOnly -> AmberGold
+                    caption == null && !isPaused -> SlateMuted
+                    else -> IvoryText
+                },
                 textAlign = TextAlign.Center,
                 maxLines = settings.maxLines,
                 overflow = TextOverflow.Ellipsis

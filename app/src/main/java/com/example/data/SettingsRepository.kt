@@ -43,7 +43,7 @@ class SettingsRepository(private val context: Context) {
                 showOverlay = prefs[Keys.SHOW_OVERLAY] ?: true,
                 engineMode = prefs[Keys.ENGINE_MODE]?.let { raw ->
                     runCatching { CaptionEngineMode.valueOf(raw) }.getOrNull()
-                } ?: CaptionEngineMode.CLOUD_GEMINI,
+                } ?: CaptionEngineMode.HYBRID_VOSK_GEMINI,
                 audioSourceMode = prefs[Keys.AUDIO_SOURCE_MODE]?.let { raw ->
                     runCatching { AudioSourceMode.valueOf(raw) }.getOrNull()
                 } ?: AudioSourceMode.SYSTEM_AUDIO,

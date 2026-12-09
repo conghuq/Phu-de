@@ -75,7 +75,7 @@ data class CaptionAppearanceSettings(
     val backgroundOpacity: Float = 0.84f,
     val showOriginalText: Boolean = true,
     val showOverlay: Boolean = true,
-    val engineMode: CaptionEngineMode = CaptionEngineMode.CLOUD_GEMINI,
+    val engineMode: CaptionEngineMode = CaptionEngineMode.HYBRID_VOSK_GEMINI,
     val audioSourceMode: AudioSourceMode = AudioSourceMode.SYSTEM_AUDIO,
     val voskModelId: String = VoskLanguageModel.ENGLISH_SMALL.id
 )

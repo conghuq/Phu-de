@@ -67,7 +67,7 @@ class GeminiCaptionEngine {
     private fun captionGenerationConfig(level: ThinkingLevel) = generationConfig {
         responseMimeType = "application/json"
         responseSchema = captionSchema
-        maxOutputTokens = 2048
+        maxOutputTokens = 4096
         temperature = 0.2f
         thinkingConfig = thinkingConfig {
             thinkingLevel = level

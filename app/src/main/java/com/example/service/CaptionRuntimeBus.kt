@@ -55,10 +55,48 @@ object CaptionRuntimeBus {
     private val _latestSettings = MutableStateFlow(CaptionAppearanceSettings())
     val latestSettings: StateFlow<CaptionAppearanceSettings> = _latestSettings.asStateFlow()
 
+    private val _isAppInForeground = MutableStateFlow(true)
+    val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
+
+    private val _audioDiagnosticWarning = MutableStateFlow<String?>(null)
+    val audioDiagnosticWarning: StateFlow<String?> = _audioDiagnosticWarning.asStateFlow()
+
+    private val _isMediaVolumeZero = MutableStateFlow(false)
+    val isMediaVolumeZero: StateFlow<Boolean> = _isMediaVolumeZero.asStateFlow()
+
+    private val _aiNotice = MutableStateFlow<String?>(null)
+    val aiNotice: StateFlow<String?> = _aiNotice.asStateFlow()
+
+    private val _isAiProcessing = MutableStateFlow(false)
+    val isAiProcessing: StateFlow<Boolean> = _isAiProcessing.asStateFlow()
+
+    fun setAppInForeground(inForeground: Boolean) {
+        _isAppInForeground.value = inForeground
+    }
+
+    fun updateAudioDiagnosticWarning(warning: String?) {
+        _audioDiagnosticWarning.value = warning
+    }
+
+    fun updateMediaVolumeZero(isZero: Boolean) {
+        _isMediaVolumeZero.value = isZero
+    }
+
+    fun updateAiNotice(notice: String?) {
+        _aiNotice.value = notice
+    }
+
+    fun updateAiProcessing(processing: Boolean) {
+        _isAiProcessing.value = processing
+    }
+
     fun updateStatus(status: CaptureStatus) {
         _captureStatus.value = status
         if (status is CaptureStatus.Idle || status is CaptureStatus.Error) {
             _audioLevel.value = 0f
+            _audioDiagnosticWarning.value = null
+            _isMediaVolumeZero.value = false
+            _isAiProcessing.value = false
         }
     }
 

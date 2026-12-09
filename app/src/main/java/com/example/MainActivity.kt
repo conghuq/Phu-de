@@ -63,6 +63,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.configureAppCheck
 import com.example.data.AudioSourceMode
+import com.example.service.CaptionRuntimeBus
 import com.example.ui.CaptionViewModel
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.LiveScreen
@@ -139,14 +140,21 @@ private fun PhuDeAiApp(viewModel: CaptionViewModel = viewModel()) {
     val audioLevel by viewModel.audioLevel.collectAsStateWithLifecycle()
     val activeCaption by viewModel.activeCaption.collectAsStateWithLifecycle()
     val recentLines by viewModel.recentLines.collectAsStateWithLifecycle()
+    val audioDiagnosticWarning by viewModel.audioDiagnosticWarning.collectAsStateWithLifecycle()
+    val isMediaVolumeZero by viewModel.isMediaVolumeZero.collectAsStateWithLifecycle()
+    val aiNotice by viewModel.aiNotice.collectAsStateWithLifecycle()
+    val isAiProcessing by viewModel.isAiProcessing.collectAsStateWithLifecycle()
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
     val voskStatuses by viewModel.voskStatuses.collectAsStateWithLifecycle()
 
     var permissionRefreshTick by remember { mutableIntStateOf(0) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                permissionRefreshTick++
+            when (event) {
+                Lifecycle.Event.ON_START -> CaptionRuntimeBus.setAppInForeground(true)
+                Lifecycle.Event.ON_RESUME -> permissionRefreshTick++
+                Lifecycle.Event.ON_STOP -> CaptionRuntimeBus.setAppInForeground(false)
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -310,6 +318,10 @@ private fun PhuDeAiApp(viewModel: CaptionViewModel = viewModel()) {
                             audioLevel = audioLevel,
                             activeCaption = activeCaption,
                             recentLines = recentLines,
+                            audioDiagnosticWarning = audioDiagnosticWarning,
+                            isMediaVolumeZero = isMediaVolumeZero,
+                            aiNotice = aiNotice,
+                            isAiProcessing = isAiProcessing,
                             voskStatuses = voskStatuses,
                             permissions = permissions,
                             onRequestRecordAudio = {
@@ -324,6 +336,16 @@ private fun PhuDeAiApp(viewModel: CaptionViewModel = viewModel()) {
                             onStartCapture = handleStartRequested,
                             onTogglePause = { viewModel.togglePause() },
                             onStopCapture = { viewModel.stopCapture() },
+                            onSetMinMediaVolume = { viewModel.setMinimumMediaVolume() },
+                            onSwitchToMicNow = {
+                                viewModel.updateAudioSourceMode(AudioSourceMode.MICROPHONE)
+                                val latestPerms = readPermissionSnapshot(context)
+                                if (latestPerms.hasRecordAudio) {
+                                    viewModel.startMicrophoneCapture()
+                                } else {
+                                    recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
                             onClearLiveCaptions = { viewModel.clearLiveCaptions() },
                             onSelectEngineMode = { viewModel.updateEngineMode(it) },
                             onSelectAudioSource = { viewModel.updateAudioSourceMode(it) },
