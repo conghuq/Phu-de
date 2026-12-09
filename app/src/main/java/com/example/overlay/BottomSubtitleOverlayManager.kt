@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,14 +29,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -86,6 +92,8 @@ class BottomSubtitleOverlayManager(
     private val onTogglePause: () -> Unit,
     private val onClearCaptions: () -> Unit,
     private val onHideOverlay: () -> Unit,
+    private val onSetMinMediaVolume: () -> Unit,
+    private val onSwitchToMic: () -> Unit,
     private val onDragOffsetChanged: (Int) -> Unit
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -119,14 +127,9 @@ class BottomSubtitleOverlayManager(
                     val status by CaptionRuntimeBus.captureStatus.collectAsStateWithLifecycle()
                     val audioLevel by CaptionRuntimeBus.audioLevel.collectAsStateWithLifecycle()
                     val diagnosticWarning by CaptionRuntimeBus.audioDiagnosticWarning.collectAsStateWithLifecycle()
+                    val isMediaVolumeZero by CaptionRuntimeBus.isMediaVolumeZero.collectAsStateWithLifecycle()
                     val aiNotice by CaptionRuntimeBus.aiNotice.collectAsStateWithLifecycle()
                     val isAiProcessing by CaptionRuntimeBus.isAiProcessing.collectAsStateWithLifecycle()
-
-                    val activeBadge = when (val st = status) {
-                        is CaptureStatus.Listening -> st.engineMode.badge
-                        is CaptureStatus.Paused -> st.engineMode.badge
-                        else -> settings.engineMode.badge
-                    }
 
                     Box(
                         modifier = Modifier
@@ -137,14 +140,16 @@ class BottomSubtitleOverlayManager(
                         CinemaSubtitleOverlayBox(
                             settings = settings,
                             caption = caption,
-                            isPaused = status is CaptureStatus.Paused,
+                            status = status,
                             audioLevel = audioLevel,
                             diagnosticWarning = diagnosticWarning,
+                            isMediaVolumeZero = isMediaVolumeZero,
                             aiNotice = aiNotice,
                             isAiProcessing = isAiProcessing,
-                            activeEngineBadge = activeBadge,
                             onTogglePause = onTogglePause,
                             onClearCaptions = onClearCaptions,
+                            onSetMinMediaVolume = onSetMinMediaVolume,
+                            onSwitchToMic = onSwitchToMic,
                             onOpenApp = {
                                 val launchIntent = Intent(context, MainActivity::class.java).apply {
                                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -232,33 +237,46 @@ class BottomSubtitleOverlayManager(
 fun CinemaSubtitleOverlayBox(
     settings: CaptionAppearanceSettings,
     caption: LiveCaptionLine?,
-    isPaused: Boolean,
+    status: CaptureStatus = CaptureStatus.Idle,
     audioLevel: Float,
     modifier: Modifier = Modifier,
+    isPreview: Boolean = false,
     diagnosticWarning: String? = null,
+    isMediaVolumeZero: Boolean = false,
     aiNotice: String? = null,
     isAiProcessing: Boolean = false,
-    activeEngineBadge: String? = null,
-    isPreview: Boolean = false,
     onTogglePause: () -> Unit = {},
     onClearCaptions: () -> Unit = {},
+    onSetMinMediaVolume: () -> Unit = {},
+    onSwitchToMic: () -> Unit = {},
     onOpenApp: () -> Unit = {},
     onCloseOverlay: () -> Unit = {},
     onVerticalDrag: (Float) -> Unit = {}
 ) {
     var controlsExpanded by remember { mutableStateOf(false) }
+    val isPaused = status is CaptureStatus.Paused
+    val isError = status is CaptureStatus.Error
+    val levelPercent = (audioLevel * 100f).roundToInt().coerceIn(0, 100)
+
+    val activeEngineBadge = when (status) {
+        is CaptureStatus.Listening -> status.engineMode.badge
+        is CaptureStatus.Paused -> status.engineMode.badge
+        else -> settings.engineMode.badge
+    }
 
     val primaryText = when {
         isPaused -> "Phụ đề đang tạm dừng — chạm để điều khiển"
+        isError -> status.message
         caption != null && caption.vietnameseText.isNotBlank() -> caption.vietnameseText
         !diagnosticWarning.isNullOrBlank() -> diagnosticWarning
-        isAiProcessing -> "Đã thu giọng nói — đang dịch sang Tiếng Việt..."
         !aiNotice.isNullOrBlank() -> aiNotice
-        else -> "Đang lắng nghe âm thanh hệ thống..."
+        isAiProcessing -> "Đang nhận diện và dịch câu thoại..."
+        else -> "Đang lắng nghe âm thanh..."
     }
     val secondaryText = if (
         settings.showOriginalText &&
         !isPaused &&
+        !isError &&
         caption != null &&
         caption.originalText.isNotBlank() &&
         !caption.originalText.equals(caption.vietnameseText, ignoreCase = true)
@@ -268,8 +286,17 @@ fun CinemaSubtitleOverlayBox(
         null
     }
 
-    val isShowingDiagnosticOnly = caption == null && !isPaused && !diagnosticWarning.isNullOrBlank()
-    val signalPercent = (audioLevel * 100).roundToInt()
+    val statusRightText = when {
+        isPaused -> "TẠM DỪNG"
+        isError -> "CHƯA CHẠY"
+        !diagnosticWarning.isNullOrBlank() -> "CẢNH BÁO • $levelPercent%"
+        isAiProcessing -> "ĐANG DỊCH • $levelPercent%"
+        caption?.isPartial == true -> "ĐANG GHI • $levelPercent%"
+        status is CaptureStatus.Listening -> "TRỰC TIẾP • $levelPercent%"
+        else -> "SẴN SÀNG"
+    }
+
+    val isNoticeOrPlaceholder = (caption == null && !isPaused) || isError
 
     Surface(
         modifier = modifier
@@ -288,7 +315,8 @@ fun CinemaSubtitleOverlayBox(
         border = BorderStroke(
             width = 1.dp,
             color = when {
-                isShowingDiagnosticOnly -> CoralError.copy(alpha = 0.7f)
+                isError -> CoralError.copy(alpha = 0.7f)
+                !diagnosticWarning.isNullOrBlank() -> AmberGold.copy(alpha = 0.75f)
                 isPaused -> AmberGold.copy(alpha = 0.65f)
                 else -> SlateBorder.copy(alpha = 0.8f)
             }
@@ -314,7 +342,7 @@ fun CinemaSubtitleOverlayBox(
                             .clip(CircleShape)
                             .background(
                                 when {
-                                    isShowingDiagnosticOnly -> CoralError
+                                    isError -> CoralError
                                     isPaused -> AmberGold
                                     audioLevel > 0.04f -> EmeraldLive
                                     else -> IceCyan.copy(alpha = 0.7f)
@@ -325,7 +353,7 @@ fun CinemaSubtitleOverlayBox(
                         text = buildString {
                             append(caption?.detectedLanguage?.ifBlank { "AUTO" } ?: "AUTO")
                             append(" • ")
-                            append(caption?.engineTag ?: activeEngineBadge ?: settings.engineMode.badge)
+                            append(caption?.engineTag ?: activeEngineBadge)
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = IceCyan
@@ -341,18 +369,12 @@ fun CinemaSubtitleOverlayBox(
                 )
 
                 Text(
-                    text = when {
-                        isPaused -> "TẠM DỪNG"
-                        isShowingDiagnosticOnly -> "CẢNH BÁO • 0%"
-                        isAiProcessing -> "ĐANG DỊCH..."
-                        caption?.isPartial == true -> "ĐANG GHI"
-                        caption == null -> "TRỰC TIẾP • $signalPercent%"
-                        else -> "TRỰC TIẾP"
-                    },
+                    text = statusRightText,
                     style = MaterialTheme.typography.labelSmall,
                     color = when {
-                        isShowingDiagnosticOnly -> CoralError
+                        isError -> CoralError
                         isPaused -> AmberGold
+                        !diagnosticWarning.isNullOrBlank() -> AmberGold
                         isAiProcessing -> IceCyan
                         else -> SlateMuted
                     }
@@ -380,17 +402,63 @@ fun CinemaSubtitleOverlayBox(
                 text = primaryText,
                 fontFamily = BeVietnamProFamily,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = if (isShowingDiagnosticOnly) 13.sp else settings.fontSizeSp.sp,
-                lineHeight = if (isShowingDiagnosticOnly) 18.sp else (settings.fontSizeSp * 1.32f).sp,
+                fontSize = settings.fontSizeSp.sp,
+                lineHeight = (settings.fontSizeSp * 1.32f).sp,
                 color = when {
-                    isShowingDiagnosticOnly -> AmberGold
-                    caption == null && !isPaused -> SlateMuted
+                    isError -> IvoryText.copy(alpha = 0.9f)
+                    isNoticeOrPlaceholder -> SlateMuted
                     else -> IvoryText
                 },
                 textAlign = TextAlign.Center,
                 maxLines = settings.maxLines,
                 overflow = TextOverflow.Ellipsis
             )
+
+            // Direct 1-tap fix pills inside the floating overlay when silent/muted
+            if (!isPreview && !diagnosticWarning.isNullOrBlank() && !isPaused) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                ) {
+                    if (isMediaVolumeZero) {
+                        Button(
+                            onClick = onSetMinMediaVolume,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AmberGold,
+                                contentColor = ObsidianBlack
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Bật mức 1", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onSwitchToMic,
+                        border = BorderStroke(1.dp, IceCyan),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Mic,
+                            contentDescription = null,
+                            tint = IceCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Dùng Micro", color = IceCyan, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
 
             AnimatedVisibility(
                 visible = controlsExpanded && !isPreview,
@@ -429,7 +497,7 @@ fun CinemaSubtitleOverlayBox(
                         modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.OpenInNew,
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                             contentDescription = "Mở ứng dụng Phụ Đề AI",
                             tint = IceCyan
                         )

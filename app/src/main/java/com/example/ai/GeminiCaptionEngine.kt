@@ -21,8 +21,8 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
 private const val TAG = "GeminiCaptionEngine"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val PRIMARY_TIMEOUT_MS = 12_000L
+private const val FALLBACK_TIMEOUT_MS = 20_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -90,12 +90,14 @@ class GeminiCaptionEngine {
             systemInstruction = systemPrompt
         )
 
+    // Prioritize gemini-3.5-flash-lite with MINIMAL thinking for sub-2s live subtitle latency,
+    // failing over to gemini-4-hydrogen with LOW thinking on transient errors or timeouts.
     private val primaryModel by lazy {
-        createModel(modelName = "gemini-4-hydrogen", level = ThinkingLevel.LOW)
+        createModel(modelName = "gemini-3.5-flash-lite", level = ThinkingLevel.MINIMAL)
     }
 
     private val fallbackModel by lazy {
-        createModel(modelName = "gemini-3.5-flash-lite", level = ThinkingLevel.MINIMAL)
+        createModel(modelName = "gemini-4-hydrogen", level = ThinkingLevel.LOW)
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
@@ -178,16 +180,27 @@ class GeminiCaptionEngine {
         val jsonString = runWithFallback { model ->
             val buffer = StringBuilder()
             model.generateContentStream(prompt).collect { chunk ->
-                buffer.append(chunk.text.orEmpty())
+                val text = chunk.text
+                if (!text.isNullOrEmpty()) {
+                    buffer.append(text)
+                }
             }
             buffer.toString()
-        }
+        }.trim()
 
         if (jsonString.isBlank()) {
             throw IllegalStateException("Mô hình AI trả về phản hồi trống.")
         }
 
-        val json = JSONObject(jsonString)
+        val startIdx = jsonString.indexOf('{')
+        val endIdx = jsonString.lastIndexOf('}')
+        val normalizedJson = if (startIdx >= 0 && endIdx > startIdx) {
+            jsonString.substring(startIdx, endIdx + 1)
+        } else {
+            jsonString
+        }
+
+        val json = JSONObject(normalizedJson)
         val isSpeech = json.optBoolean("isSpeech", true)
         val detectedLanguage = json.optString("detectedLanguage", "AUTO").trim().uppercase()
         val originalText = json.optString("originalText", "").trim()

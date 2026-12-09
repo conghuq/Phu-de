@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -15,19 +16,32 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Subtitles
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -36,12 +50,15 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -72,6 +89,8 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.AmberGoldSoft
 import com.example.ui.theme.CinemaSurface
+import com.example.ui.theme.IceCyan
+import com.example.ui.theme.IvoryText
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.PhuDeAiTheme
 import com.example.ui.theme.SlateMuted
@@ -127,6 +146,12 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        configureAppCheck(this, intent)
+    }
 }
 
 @Composable
@@ -147,18 +172,26 @@ private fun PhuDeAiApp(viewModel: CaptionViewModel = viewModel()) {
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
     val voskStatuses by viewModel.voskStatuses.collectAsStateWithLifecycle()
 
+    var showMutedDialog by remember { mutableStateOf(false) }
+
     var permissionRefreshTick by remember { mutableIntStateOf(0) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> CaptionRuntimeBus.setAppInForeground(true)
-                Lifecycle.Event.ON_RESUME -> permissionRefreshTick++
-                Lifecycle.Event.ON_STOP -> CaptionRuntimeBus.setAppInForeground(false)
+                Lifecycle.Event.ON_START -> CaptionRuntimeBus.updateAppForeground(true)
+                Lifecycle.Event.ON_RESUME -> {
+                    CaptionRuntimeBus.updateAppForeground(true)
+                    permissionRefreshTick++
+                }
+                Lifecycle.Event.ON_STOP -> CaptionRuntimeBus.updateAppForeground(false)
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            CaptionRuntimeBus.updateAppForeground(false)
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     val permissions = remember(permissionRefreshTick) {
@@ -174,10 +207,16 @@ private fun PhuDeAiApp(viewModel: CaptionViewModel = viewModel()) {
         }
     }
 
-    val launchSystemOrMicCapture: () -> Unit = {
+    val launchSystemOrMicCapture: (Boolean) -> Unit = { bypassMuteCheck ->
         if (settings.audioSourceMode == AudioSourceMode.SYSTEM_AUDIO) {
-            val manager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            mediaProjectionLauncher.launch(manager.createScreenCaptureIntent())
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val mediaVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            if (!bypassMuteCheck && mediaVol <= 0) {
+                showMutedDialog = true
+            } else {
+                val manager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                mediaProjectionLauncher.launch(manager.createScreenCaptureIntent())
+            }
         } else {
             viewModel.startMicrophoneCapture()
         }
@@ -188,7 +227,7 @@ private fun PhuDeAiApp(viewModel: CaptionViewModel = viewModel()) {
     ) { granted ->
         permissionRefreshTick++
         if (granted) {
-            launchSystemOrMicCapture()
+            launchSystemOrMicCapture(false)
         }
     }
 
@@ -220,8 +259,83 @@ private fun PhuDeAiApp(viewModel: CaptionViewModel = viewModel()) {
             if (!latestPerms.hasNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
-            launchSystemOrMicCapture()
+            launchSystemOrMicCapture(false)
         }
+    }
+
+    if (showMutedDialog) {
+        AlertDialog(
+            onDismissRequest = { showMutedDialog = false },
+            containerColor = CinemaSurface,
+            title = {
+                Text(
+                    text = "Âm lượng Media đang tắt (0%)",
+                    color = IvoryText,
+                    style = MaterialTheme.typography.titleLarge
+                )
+            },
+            text = {
+                Text(
+                    text = "Hệ điều hành Android tự động ngắt luồng âm thanh nội bộ về 0% khi âm lượng Media bằng 0. " +
+                        "Để có phụ đề mà vẫn giữ yên tĩnh tối đa, hãy chọn:",
+                    color = SlateMuted,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            showMutedDialog = false
+                            viewModel.setMinimumMediaVolume()
+                            launchSystemOrMicCapture(true)
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AmberGold,
+                            contentColor = ObsidianBlack
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Bật mức 1 (Siêu nhỏ) & Bắt đầu")
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            showMutedDialog = false
+                            viewModel.updateAudioSourceMode(AudioSourceMode.MICROPHONE)
+                            viewModel.startMicrophoneCapture()
+                        },
+                        border = BorderStroke(1.dp, IceCyan),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        Icon(Icons.Default.Mic, contentDescription = null, tint = IceCyan)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Chuyển sang Micro", color = IceCyan)
+                    }
+
+                    TextButton(
+                        onClick = {
+                            showMutedDialog = false
+                            launchSystemOrMicCapture(true)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Vẫn chạy ở mức 0%", color = SlateMuted)
+                    }
+                }
+            }
+        )
     }
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -336,7 +450,9 @@ private fun PhuDeAiApp(viewModel: CaptionViewModel = viewModel()) {
                             onStartCapture = handleStartRequested,
                             onTogglePause = { viewModel.togglePause() },
                             onStopCapture = { viewModel.stopCapture() },
-                            onSetMinMediaVolume = { viewModel.setMinimumMediaVolume() },
+                            onClearLiveCaptions = { viewModel.clearLiveCaptions() },
+                            onSelectEngineMode = { viewModel.updateEngineMode(it) },
+                            onSelectAudioSource = { viewModel.updateAudioSourceMode(it) },
                             onSwitchToMicNow = {
                                 viewModel.updateAudioSourceMode(AudioSourceMode.MICROPHONE)
                                 val latestPerms = readPermissionSnapshot(context)
@@ -346,9 +462,7 @@ private fun PhuDeAiApp(viewModel: CaptionViewModel = viewModel()) {
                                     recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                 }
                             },
-                            onClearLiveCaptions = { viewModel.clearLiveCaptions() },
-                            onSelectEngineMode = { viewModel.updateEngineMode(it) },
-                            onSelectAudioSource = { viewModel.updateAudioSourceMode(it) },
+                            onSetMinMediaVolume = { viewModel.setMinimumMediaVolume() },
                             onToggleBilingual = { viewModel.updateShowOriginalText(it) },
                             onDownloadVoskModel = { viewModel.downloadVoskModel(it) },
                             onOpenSettingsTab = { navigateToTab(ROUTE_SETTINGS) }

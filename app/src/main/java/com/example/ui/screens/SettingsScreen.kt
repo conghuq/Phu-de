@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import com.example.ui.components.AsyncResourceImage
 import com.example.R
 import com.example.data.CaptionAppearanceSettings
+import com.example.data.CaptureStatus
 import com.example.data.LiveCaptionLine
 import com.example.data.VoskLanguageModel
 import com.example.data.VoskModelStatus
@@ -184,7 +185,7 @@ fun SettingsScreen(
                             CinemaSubtitleOverlayBox(
                                 settings = settings,
                                 caption = sampleCaption,
-                                isPaused = false,
+                                status = CaptureStatus.Listening(settings.engineMode, settings.audioSourceMode),
                                 audioLevel = 0.65f,
                                 isPreview = true,
                                 modifier = Modifier.padding(

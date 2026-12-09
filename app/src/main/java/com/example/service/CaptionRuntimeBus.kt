@@ -70,33 +70,16 @@ object CaptionRuntimeBus {
     private val _isAiProcessing = MutableStateFlow(false)
     val isAiProcessing: StateFlow<Boolean> = _isAiProcessing.asStateFlow()
 
-    fun setAppInForeground(inForeground: Boolean) {
-        _isAppInForeground.value = inForeground
-    }
-
-    fun updateAudioDiagnosticWarning(warning: String?) {
-        _audioDiagnosticWarning.value = warning
-    }
-
-    fun updateMediaVolumeZero(isZero: Boolean) {
-        _isMediaVolumeZero.value = isZero
-    }
-
-    fun updateAiNotice(notice: String?) {
-        _aiNotice.value = notice
-    }
-
-    fun updateAiProcessing(processing: Boolean) {
-        _isAiProcessing.value = processing
-    }
-
     fun updateStatus(status: CaptureStatus) {
         _captureStatus.value = status
         if (status is CaptureStatus.Idle || status is CaptureStatus.Error) {
             _audioLevel.value = 0f
+            _isAiProcessing.value = false
             _audioDiagnosticWarning.value = null
             _isMediaVolumeZero.value = false
-            _isAiProcessing.value = false
+            if (status is CaptureStatus.Idle) {
+                _aiNotice.value = null
+            }
         }
     }
 
@@ -106,6 +89,23 @@ object CaptionRuntimeBus {
 
     fun updateSettingsSnapshot(settings: CaptionAppearanceSettings) {
         _latestSettings.value = settings
+    }
+
+    fun updateAppForeground(inForeground: Boolean) {
+        _isAppInForeground.value = inForeground
+    }
+
+    fun updateAudioDiagnostic(warning: String?, isVolumeZero: Boolean = false) {
+        _audioDiagnosticWarning.value = warning
+        _isMediaVolumeZero.value = isVolumeZero
+    }
+
+    fun updateAiNotice(notice: String?) {
+        _aiNotice.value = notice
+    }
+
+    fun updateAiProcessing(processing: Boolean) {
+        _isAiProcessing.value = processing
     }
 
     fun postPartialCaption(

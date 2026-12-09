@@ -41,14 +41,15 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Translate
-import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -74,7 +75,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.AudioSourceMode
 import com.example.data.CaptionAppearanceSettings
@@ -93,7 +93,6 @@ import com.example.ui.theme.CoralError
 import com.example.ui.theme.CoralErrorSoft
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.IceCyan
-import com.example.ui.theme.IceCyanSoft
 import com.example.ui.theme.IvoryText
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.SlateBorder
@@ -129,11 +128,11 @@ fun LiveScreen(
     onStartCapture: () -> Unit,
     onTogglePause: () -> Unit,
     onStopCapture: () -> Unit,
-    onSetMinMediaVolume: () -> Unit,
-    onSwitchToMicNow: () -> Unit,
     onClearLiveCaptions: () -> Unit,
     onSelectEngineMode: (CaptionEngineMode) -> Unit,
     onSelectAudioSource: (AudioSourceMode) -> Unit,
+    onSwitchToMicNow: () -> Unit,
+    onSetMinMediaVolume: () -> Unit,
     onToggleBilingual: (Boolean) -> Unit,
     onDownloadVoskModel: (VoskLanguageModel) -> Unit,
     onOpenSettingsTab: () -> Unit,
@@ -150,319 +149,298 @@ fun LiveScreen(
     val needsVoskModel = settings.engineMode == CaptionEngineMode.OFFLINE_VOSK &&
         voskStatus !is VoskModelStatus.Ready
 
-    Box(
+    Column(
         modifier = modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopCenter
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Column(
+        LazyColumn(
             modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 680.dp)
+                .weight(1f)
+                .fillMaxWidth()
+                .widthIn(max = 680.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                // 1. Cinema Hero Control Card
+            // 1. Cinema Hero Control Card
+            item {
+                CinemaHeroCard(
+                    captureStatus = captureStatus,
+                    audioLevel = audioLevel,
+                    isRunning = isRunning,
+                    isPaused = isPaused,
+                    settings = settings,
+                    needsVoskModel = needsVoskModel,
+                    onStartCapture = onStartCapture,
+                    onTogglePause = onTogglePause,
+                    onStopCapture = onStopCapture
+                )
+            }
+
+            // 2. Audio Silent / Bluetooth / Volume-0 Diagnostic Card
+            if (!audioDiagnosticWarning.isNullOrBlank()) {
                 item {
-                    CinemaHeroCard(
-                        captureStatus = captureStatus,
-                        audioLevel = audioLevel,
-                        isRunning = isRunning,
-                        isPaused = isPaused,
-                        settings = settings,
-                        needsVoskModel = needsVoskModel,
-                        onStartCapture = onStartCapture,
-                        onTogglePause = onTogglePause,
-                        onStopCapture = onStopCapture
+                    AudioDiagnosticWarningCard(
+                        warning = audioDiagnosticWarning,
+                        isMediaVolumeZero = isMediaVolumeZero,
+                        onSetMinMediaVolume = onSetMinMediaVolume,
+                        onSwitchToMicNow = onSwitchToMicNow
                     )
                 }
+            }
 
-                // 2. Audio Diagnostic Warning (e.g. muted volume or Bluetooth offload)
-                if (!audioDiagnosticWarning.isNullOrBlank()) {
-                    item {
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = AmberGoldSoft),
-                            border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.7f)),
-                            shape = RoundedCornerShape(16.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.Top,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.VolumeOff,
-                                        contentDescription = "Cảnh báo tín hiệu âm thanh",
-                                        tint = AmberGold
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Chưa có tín hiệu âm thanh vào",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = IvoryText
-                                        )
-                                        Text(
-                                            text = audioDiagnosticWarning,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = IvoryText.copy(alpha = 0.9f)
-                                        )
-                                    }
-                                }
-                                if (isMediaVolumeZero) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Button(
-                                            onClick = onSetMinMediaVolume,
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = AmberGold,
-                                                contentColor = ObsidianBlack
-                                            ),
-                                            contentPadding = PaddingValues(horizontal = 10.dp),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(48.dp)
-                                                .testTag("enable_min_media_volume_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.VolumeUp,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                text = "Bật mức 1",
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                        OutlinedButton(
-                                            onClick = onSwitchToMicNow,
-                                            border = BorderStroke(1.dp, AmberGold),
-                                            contentPadding = PaddingValues(horizontal = 10.dp),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(48.dp)
-                                                .testTag("switch_to_mic_fallback_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Mic,
-                                                contentDescription = null,
-                                                tint = AmberGold,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                text = "Dùng Micro",
-                                                color = AmberGold,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    OutlinedButton(
-                                        onClick = onSwitchToMicNow,
-                                        border = BorderStroke(1.dp, AmberGold),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(48.dp)
-                                            .testTag("switch_to_mic_fallback_button")
-                                    ) {
-                                        Icon(Icons.Default.Mic, contentDescription = null, tint = AmberGold)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Chuyển ngay sang Micro", color = AmberGold)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 3. Non-blocking Cloud AI Notice (in Hybrid mode)
-                if (!aiNotice.isNullOrBlank()) {
-                    item {
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = IceCyanSoft),
-                            border = BorderStroke(1.dp, IceCyan.copy(alpha = 0.5f)),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Info,
-                                    contentDescription = null,
-                                    tint = IceCyan
-                                )
-                                Text(
-                                    text = aiNotice,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = IvoryText,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // 4. Error Banner if any
-                if (captureStatus is CaptureStatus.Error) {
-                    item {
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = CoralErrorSoft),
-                            border = BorderStroke(1.dp, CoralError.copy(alpha = 0.6f)),
-                            shape = RoundedCornerShape(16.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ErrorOutline,
-                                    contentDescription = "Lỗi",
-                                    tint = CoralError
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Cần kiểm tra lại",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = IvoryText
-                                    )
-                                    Text(
-                                        text = captureStatus.message,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = IvoryText.copy(alpha = 0.85f)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 5. Permission Checklist Card (shows compactly when missing)
-                if (!permissions.hasRecordAudio || !permissions.hasOverlayPermission || !permissions.hasNotificationPermission) {
-                    item {
-                        PermissionReadinessCard(
-                            permissions = permissions,
-                            onRequestRecordAudio = onRequestRecordAudio,
-                            onRequestOverlayPermission = onRequestOverlayPermission,
-                            onRequestNotificationPermission = onRequestNotificationPermission
-                        )
-                    }
-                }
-
-                // 6. Engine & Audio Source Quick Selector
+            // 3. Non-fatal AI / Fallback Notice Card (hidden when CaptureStatus.Error is already shown)
+            if (!aiNotice.isNullOrBlank() && captureStatus !is CaptureStatus.Error) {
                 item {
-                    EngineAndSourceCard(
-                        settings = settings,
-                        isRunning = isRunning,
-                        selectedVoskModel = selectedVoskModel,
-                        voskStatus = voskStatus,
-                        onSelectEngineMode = onSelectEngineMode,
-                        onSelectAudioSource = onSelectAudioSource,
-                        onToggleBilingual = onToggleBilingual,
-                        onDownloadVoskModel = onDownloadVoskModel,
-                        onOpenSettingsTab = onOpenSettingsTab
-                    )
-                }
-
-                // 7. Recent Recognized Lines
-                if (recentLines.isNotEmpty()) {
-                    item {
-                        Text(
-                            text = "Dòng phụ đề gần đây (${recentLines.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = IvoryText,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    }
-                    items(recentLines.reversed(), key = { it.id }) { line ->
-                        LiveTranscriptRow(
-                            line = line,
-                            showOriginal = settings.showOriginalText,
-                            onCopy = {
-                                clipboard.setText(AnnotatedString(line.vietnameseText))
-                            }
-                        )
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = CinemaSurfaceHigh),
+                        border = BorderStroke(1.dp, IceCyan.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Info,
+                                contentDescription = "Thông báo động cơ",
+                                tint = IceCyan
+                            )
+                            Text(
+                                text = aiNotice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = IvoryText.copy(alpha = 0.9f)
+                            )
+                        }
                     }
                 }
             }
 
-            // 8. Pinned Bottom Live Subtitle Stage (always visible without scrolling)
-            Surface(
-                color = ObsidianBlack.copy(alpha = 0.96f),
-                border = BorderStroke(1.dp, SlateBorder.copy(alpha = 0.5f))
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (recentLines.isNotEmpty() || activeCaption != null) {
+            // 4. Error Banner if any
+            if (captureStatus is CaptureStatus.Error) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = CoralErrorSoft),
+                        border = BorderStroke(1.dp, CoralError.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Text(
-                                text = "Khung phụ đề trực tiếp",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = IceCyan
+                            Icon(
+                                imageVector = Icons.Default.ErrorOutline,
+                                contentDescription = "Lỗi",
+                                tint = CoralError
                             )
-                            IconButton(
-                                onClick = onClearLiveCaptions,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("clear_live_captions_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ClearAll,
-                                    contentDescription = "Xóa phụ đề tạm thời",
-                                    tint = SlateMuted,
-                                    modifier = Modifier.size(18.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Cần kiểm tra lại",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = IvoryText
+                                )
+                                Text(
+                                    text = captureStatus.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = IvoryText.copy(alpha = 0.9f)
                                 )
                             }
                         }
                     }
+                }
+            }
 
-                    val activeBadge = when (captureStatus) {
-                        is CaptureStatus.Listening -> captureStatus.engineMode.badge
-                        is CaptureStatus.Paused -> captureStatus.engineMode.badge
-                        else -> settings.engineMode.badge
+            // 5. Permission Checklist Card
+            if (!permissions.hasRecordAudio || !permissions.hasOverlayPermission || !permissions.hasNotificationPermission) {
+                item {
+                    PermissionReadinessCard(
+                        permissions = permissions,
+                        onRequestRecordAudio = onRequestRecordAudio,
+                        onRequestOverlayPermission = onRequestOverlayPermission,
+                        onRequestNotificationPermission = onRequestNotificationPermission
+                    )
+                }
+            }
+
+            // 6. Engine & Audio Source Quick Selector
+            item {
+                EngineAndSourceCard(
+                    settings = settings,
+                    isRunning = isRunning,
+                    selectedVoskModel = selectedVoskModel,
+                    voskStatus = voskStatus,
+                    onSelectEngineMode = onSelectEngineMode,
+                    onSelectAudioSource = onSelectAudioSource,
+                    onToggleBilingual = onToggleBilingual,
+                    onDownloadVoskModel = onDownloadVoskModel,
+                    onOpenSettingsTab = onOpenSettingsTab
+                )
+            }
+
+            // 7. Recent Recognized Lines
+            if (recentLines.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "Dòng phụ đề gần đây (${recentLines.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = IvoryText,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+                items(recentLines.reversed(), key = { it.id }) { line ->
+                    LiveTranscriptRow(
+                        line = line,
+                        showOriginal = settings.showOriginalText,
+                        onCopy = {
+                            clipboard.setText(AnnotatedString(line.vietnameseText))
+                        }
+                    )
+                }
+            }
+        }
+
+        // Pinned In-App Live Subtitle Stage — always visible without scrolling
+        Surface(
+            color = ObsidianBlack,
+            shadowElevation = 8.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 680.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                HorizontalDivider(color = SlateBorder.copy(alpha = 0.55f))
+                if (recentLines.isNotEmpty() || activeCaption != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Khung phụ đề trực tiếp",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SlateMuted
+                        )
+                        IconButton(
+                            onClick = onClearLiveCaptions,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("clear_live_captions_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ClearAll,
+                                contentDescription = "Xóa phụ đề tạm thời",
+                                tint = SlateMuted
+                            )
+                        }
                     }
+                }
 
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
                     CinemaSubtitleOverlayBox(
                         settings = settings,
                         caption = activeCaption,
-                        isPaused = isPaused,
+                        status = captureStatus,
                         audioLevel = audioLevel,
                         diagnosticWarning = audioDiagnosticWarning,
-                        aiNotice = aiNotice,
+                        aiNotice = if (captureStatus is CaptureStatus.Error) null else aiNotice,
                         isAiProcessing = isAiProcessing,
-                        activeEngineBadge = activeBadge,
                         isPreview = true
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioDiagnosticWarningCard(
+    warning: String,
+    isMediaVolumeZero: Boolean,
+    onSetMinMediaVolume: () -> Unit,
+    onSwitchToMicNow: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = AmberGoldSoft),
+        border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.65f)),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.WarningAmber,
+                    contentDescription = "Cảnh báo âm thanh",
+                    tint = AmberGold
+                )
+                Text(
+                    text = warning,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = IvoryText
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (isMediaVolumeZero) {
+                    Button(
+                        onClick = onSetMinMediaVolume,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AmberGold,
+                            contentColor = ObsidianBlack
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("set_min_volume_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.VolumeUp,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Bật mức 1", maxLines = 1, softWrap = false)
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onSwitchToMicNow,
+                    border = BorderStroke(1.dp, IceCyan),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("switch_to_mic_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Mic,
+                        contentDescription = null,
+                        tint = IceCyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Dùng Micro", color = IceCyan, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -486,6 +464,13 @@ private fun CinemaHeroCard(
         animationSpec = spring(),
         label = "audioLevel"
     )
+    val levelPercent = (animatedLevel * 100f).roundToInt().coerceIn(0, 100)
+
+    val displayBadge = when (captureStatus) {
+        is CaptureStatus.Listening -> captureStatus.engineMode.badge
+        is CaptureStatus.Paused -> captureStatus.engineMode.badge
+        else -> settings.engineMode.badge
+    }
 
     Card(
         shape = RoundedCornerShape(24.dp),
@@ -528,9 +513,9 @@ private fun CinemaHeroCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Box(
                             modifier = Modifier
@@ -546,10 +531,10 @@ private fun CinemaHeroCard(
                         )
                         Text(
                             text = when (captureStatus) {
-                                is CaptureStatus.Listening -> "ĐANG THU • ${captureStatus.audioSource.title.uppercase()}"
+                                is CaptureStatus.Listening -> "ĐANG TẠO • ${captureStatus.audioSource.title.uppercase()}"
                                 is CaptureStatus.Paused -> "ĐANG TẠM DỪNG"
                                 is CaptureStatus.Starting -> "ĐANG KHỞI ĐỘNG..."
-                                is CaptureStatus.Error -> "ĐÃ DỪNG DO LỖI"
+                                is CaptureStatus.Error -> "CHƯA CHẠY"
                                 CaptureStatus.Idle -> "SẴN SÀNG THU ÂM HỆ THỐNG"
                             },
                             style = MaterialTheme.typography.labelSmall,
@@ -560,15 +545,16 @@ private fun CinemaHeroCard(
                     }
 
                     Spacer(Modifier.width(8.dp))
-
                     Surface(
                         color = AmberGoldSoft,
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Text(
-                            text = settings.engineMode.badge,
+                            text = displayBadge,
                             style = MaterialTheme.typography.labelSmall,
                             color = AmberGold,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
@@ -581,7 +567,7 @@ private fun CinemaHeroCard(
                         color = IvoryText
                     )
                     Text(
-                        text = "Tự động hiện khung phụ đề Tiếng Việt khi chuyển sang ứng dụng khác.",
+                        text = "Hiển thị phụ đề Tiếng Việt ở đáy màn hình khi chuyển sang ứng dụng khác.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = SlateMuted
                     )
@@ -599,13 +585,13 @@ private fun CinemaHeroCard(
                             .weight(1f)
                             .height(34.dp)
                     )
-                    if (isRunning) {
-                        Text(
-                            text = "${(animatedLevel * 100).roundToInt()}%",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (animatedLevel > 0.04f) EmeraldLive else SlateMuted
-                        )
-                    }
+                    Text(
+                        text = if (isRunning && !isPaused) "Tín hiệu: $levelPercent%" else "0%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (levelPercent > 4 && isRunning && !isPaused) EmeraldLive else SlateMuted,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
 
                 if (!isRunning) {
@@ -648,7 +634,6 @@ private fun CinemaHeroCard(
                             onClick = onTogglePause,
                             border = BorderStroke(1.dp, AmberGold),
                             shape = RoundedCornerShape(16.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(50.dp)
@@ -657,8 +642,7 @@ private fun CinemaHeroCard(
                             Icon(
                                 imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
                                 contentDescription = null,
-                                tint = AmberGold,
-                                modifier = Modifier.size(18.dp)
+                                tint = AmberGold
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
@@ -676,7 +660,6 @@ private fun CinemaHeroCard(
                                 contentColor = IvoryText
                             ),
                             shape = RoundedCornerShape(16.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(50.dp)
@@ -684,15 +667,10 @@ private fun CinemaHeroCard(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Stop,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
+                                contentDescription = null
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Dừng",
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                            Text(text = "Dừng", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -724,10 +702,8 @@ private fun AudioWaveformBar(
             val barHeight = size.height * normalizedHeight
             val x = i * (barWidth + gap)
             val top = centerY - barHeight / 2f
-            val color = if (active && level > 0.02f) {
+            val color = if (active) {
                 if (i % 2 == 0) AmberGold else IceCyan
-            } else if (active) {
-                SlateMuted.copy(alpha = 0.55f)
             } else {
                 SlateBorder
             }
@@ -871,7 +847,10 @@ private fun EngineAndSourceCard(
                 Text(
                     text = "Động cơ AI & Nguồn thu",
                     style = MaterialTheme.typography.titleMedium,
-                    color = IvoryText
+                    color = IvoryText,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 OutlinedButton(
                     onClick = onOpenSettingsTab,
@@ -888,14 +867,13 @@ private fun EngineAndSourceCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Cỡ chữ", color = IceCyan, style = MaterialTheme.typography.labelMedium)
+                    Text("Cỡ chữ", color = IceCyan, style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
             }
 
-            // Engine chips with concise non-truncating labels
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 CaptionEngineMode.entries.forEach { mode ->
                     val selected = settings.engineMode == mode
@@ -910,9 +888,9 @@ private fun EngineAndSourceCard(
                                     CaptionEngineMode.HYBRID_VOSK_GEMINI -> "Kết hợp"
                                     CaptionEngineMode.OFFLINE_VOSK -> "Offline"
                                 },
-                                fontSize = 12.sp,
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         },
                         leadingIcon = {
@@ -923,7 +901,7 @@ private fun EngineAndSourceCard(
                                     CaptionEngineMode.OFFLINE_VOSK -> Icons.Default.OfflineBolt
                                 },
                                 contentDescription = null,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
@@ -948,7 +926,7 @@ private fun EngineAndSourceCard(
                 Surface(
                     color = CinemaSurfaceHigh,
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, IceCyan.copy(alpha = 0.45f))
+                    border = BorderStroke(1.dp, IceCyan.copy(alpha = 0.35f))
                 ) {
                     Column(
                         modifier = Modifier
@@ -958,9 +936,9 @@ private fun EngineAndSourceCard(
                     ) {
                         Text(
                             text = if (settings.engineMode == CaptionEngineMode.HYBRID_VOSK_GEMINI) {
-                                "Gợi ý tải thêm gói Offline: ${selectedVoskModel.displayName} (${selectedVoskModel.sizeLabel}) — hiện vẫn chạy được ngay bằng Cloud AI"
+                                "Tải gói Offline: ${selectedVoskModel.displayName} (${selectedVoskModel.sizeLabel}) để tạo phụ đề trực tiếp trên máy"
                             } else {
-                                "Cần tải gói ngôn ngữ Offline: ${selectedVoskModel.displayName} (${selectedVoskModel.sizeLabel})"
+                                "Cần mô hình Offline: ${selectedVoskModel.displayName} (${selectedVoskModel.sizeLabel})"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = IvoryText
@@ -1017,13 +995,12 @@ private fun EngineAndSourceCard(
                                         contentColor = ObsidianBlack
                                     ),
                                     modifier = Modifier
-                                        .fillMaxWidth()
                                         .height(48.dp)
                                         .testTag("download_vosk_inline_button")
                                 ) {
                                     Icon(Icons.Default.Download, contentDescription = null)
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Tải mô hình Offline (${selectedVoskModel.sizeLabel})")
+                                    Text("Tải mô hình (${selectedVoskModel.sizeLabel})")
                                 }
                             }
                         }
@@ -1031,7 +1008,6 @@ private fun EngineAndSourceCard(
                 }
             }
 
-            // Audio Source chips with concise non-truncating labels
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1043,9 +1019,13 @@ private fun EngineAndSourceCard(
                         onClick = { onSelectAudioSource(src) },
                         label = {
                             Text(
-                                text = if (src == AudioSourceMode.SYSTEM_AUDIO) "Hệ thống" else "Micro",
+                                text = when (src) {
+                                    AudioSourceMode.SYSTEM_AUDIO -> "Hệ thống"
+                                    AudioSourceMode.MICROPHONE -> "Micro"
+                                },
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         },
                         leadingIcon = {
@@ -1072,7 +1052,7 @@ private fun EngineAndSourceCard(
                 label = {
                     Text(
                         if (settings.showOriginalText) {
-                            "Song ngữ: Hiện câu gốc + Tiếng Việt"
+                            "Song ngữ: Hiện cả câu gốc + Tiếng Việt"
                         } else {
                             "Chỉ hiện bản dịch Tiếng Việt"
                         },
